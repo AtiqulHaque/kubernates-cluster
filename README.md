@@ -51,8 +51,8 @@ complex/
 ├── k8s/             # Kubernetes manifests
 ├── docker-compose.yml
 ├── docker-compose.prod.yml   # Production stack for AWS (single EC2)
-├── AWS-DEPLOY.md             # AWS install — Docker Compose on EC2
-├── AWS-K3S-DEPLOY.md         # AWS install — single-node k3s on EC2
+├── AWS-DEPLOY.md             # AWS install — Docker Compose on EC2 (no k8s)
+├── AWS-K3S-DEPLOY.md         # AWS install — single-node k3s on EC2 (main guide)
 ├── Makefile         # Kubernetes helper commands
 └── README.md
 ```
@@ -76,24 +76,14 @@ App runs on **http://YOUR_EC2_PUBLIC_IP** (port 80).
 
 ---
 
-## Option 4: AWS — k3s on EC2 (Kubernetes)
+## Option 4: AWS — k3s on EC2 (Kubernetes) — recommended AWS path
 
-Run the same `k8s/` manifests on a **single EC2 instance** with k3s (~$17–20/month). Uses Docker Hub images and nginx ingress.
+Full install guide (AMI, disk 30GB, t3.small+, SSH, k3s, ingress, deploy, troubleshooting):
 
-See **[AWS-K3S-DEPLOY.md](./AWS-K3S-DEPLOY.md)** for the full step-by-step guide.
+**→ [AWS-K3S-DEPLOY.md](./AWS-K3S-DEPLOY.md)**
 
-Quick overview:
-
-```bash
-# Mac — push amd64 images (required for t3 EC2)
-make publish-amd64
-
-# EC2 — install k3s, ingress, deploy
-make create-secret PGPASSWORD='your-strong-password'
-make deploy && make wait
-```
-
-App runs on **http://YOUR_EC2_PUBLIC_IP** (port 80).
+Must-haves: Ubuntu x86, **t3.small+**, **30 GB disk**, `make publish-amd64`, replicas=1.  
+App URL: **http://YOUR_EC2_PUBLIC_IP**
 
 ---
 
