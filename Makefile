@@ -107,19 +107,34 @@ install-ingress: check-cluster ## Install the nginx ingress controller (once per
 .PHONY: tunnel
 tunnel: check-cluster ## Forward ingress to http://localhost:8080 (keep this terminal open)
 	@echo "App available at http://localhost:8080"
-	$(KUBECTL) port-forward -n ingress-nginx service/ingress-nginx-controller 8080:80
+	@echo "Keep this terminal open — if it stops, the site will go down."
+	@while true; do \
+		$(KUBECTL) port-forward -n ingress-nginx service/ingress-nginx-controller 8080:80; \
+		echo "Tunnel stopped — restarting in 2s..."; \
+		sleep 2; \
+	done
 
 .PHONY: tunnel-bg
-tunnel-bg: check-cluster ## Start ingress port-forward in the background
-	@pgrep -f "port-forward.*ingress-nginx-controller.*8080:80" >/dev/null 2>&1 || \
-		($(KUBECTL) port-forward -n ingress-nginx service/ingress-nginx-controller 8080:80 >/dev/null 2>&1 & sleep 2)
+tunnel-bg: check-cluster ## Start ingress port-forward in the background (auto-restarts)
+	@if ! pgrep -f "port-forward.*ingress-nginx-controller.*8080:80" >/dev/null 2>&1; then \
+		nohup bash -c 'while true; do kubectl port-forward -n ingress-nginx service/ingress-nginx-controller 8080:80 >>/tmp/k8s-tunnel-8080.log 2>&1; sleep 2; done' >/dev/null 2>&1 & \
+		sleep 2; \
+	fi
 	@echo "Ingress tunnel running at http://localhost:8080"
+	@echo "Logs: /tmp/k8s-tunnel-8080.log  |  Stop: make tunnel-stop"
+
+.PHONY: tunnel-stop
+tunnel-stop: ## Stop background ingress tunnel
+	@pkill -f "port-forward.*ingress-nginx-controller.*8080:80" 2>/dev/null || true
+	@pkill -f "kubectl port-forward -n ingress-nginx" 2>/dev/null || true
+	@echo "Tunnel stopped."
 
 .PHONY: open
 open: tunnel-bg ## Open the app in the browser
+	@sleep 1
 	@open http://localhost:8080
 	@echo "Opened http://localhost:8080"
-	@echo "If the page does not load, run 'make tunnel' in another terminal."
+	@echo "If the page does not load, run: make tunnel"
 
 .PHONY: port-forward
 port-forward: ## Port-forward client (3000) and server (5000) without ingress
@@ -238,6 +253,31 @@ rebuild-client: check-cluster ## Rebuild client image and force pods to pick it 
 .PHONY: deploy-local
 deploy-local: minikube-build set-local-images rollout wait ## Build in minikube, set local images, and restart
 	@echo "Local images deployed. Run 'make open' to access the app."
+
+.PHONY: ci-deploy
+ci-deploy: check-cluster ## Apply manifests and roll out app images (GitHub Actions / CI)
+	$(KUBECTL) apply -f $(K8S_DIR)/database-persistent-volume-claim.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/postgres-cluster-ip-service.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/postgres-deployment.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/redis-cluster-ip-service.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/redis-deployment.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/server-cluster-ip-service.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/server-deployment.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/nestjs-cluster-ip-service.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/nestjs-deployment.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/worker-deployment.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/client-cluster-ip-service.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/client-deployment.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/ingress.yaml
+	$(KUBECTL) set image deployment/client-deployment client=$(CLIENT_IMAGE)
+	$(KUBECTL) set image deployment/server-deployment server=$(SERVER_IMAGE)
+	$(KUBECTL) set image deployment/worker-deployment worker=$(WORKER_IMAGE)
+	$(KUBECTL) set image deployment/nestjs-deployment nestjs=$(NESTJS_IMAGE)
+	$(KUBECTL) rollout status deployment/client-deployment --timeout=180s
+	$(KUBECTL) rollout status deployment/server-deployment --timeout=180s
+	$(KUBECTL) rollout status deployment/worker-deployment --timeout=180s
+	$(KUBECTL) rollout status deployment/nestjs-deployment --timeout=180s
+	@echo "Deployed $(CLIENT_IMAGE), $(SERVER_IMAGE), $(WORKER_IMAGE), $(NESTJS_IMAGE)"
 
 .PHONY: rollout
 rollout: ## Restart all app deployments to pick up new images

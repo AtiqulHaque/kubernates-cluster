@@ -5,9 +5,12 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
 
 env:
   DOCKER_USER: atiqulhaque
+  EC2_USER: ubuntu
+  EC2_APP_DIR: /home/ubuntu/kubernates-cluster
 
 jobs:
   test:
@@ -23,9 +26,9 @@ jobs:
           docker run --rm -e CI=true client-test npm test -- --watchAll=false
 
   publish:
-    name: Build and push Docker images to Docker Hub update images
+    name: Build and push Docker images
     needs: test
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -50,3 +53,36 @@ jobs:
               -t ${{ env.DOCKER_USER }}/${repo}:${{ github.sha }} \
               ${{ env.DOCKER_USER }}/${repo}:latest
           done
+
+  deploy:
+    name: Deploy to AWS k3s cluster
+    needs: publish
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Copy manifests to EC2
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ env.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          source: "k8s/,Makefile"
+          target: ${{ env.EC2_APP_DIR }}
+          strip_components: 0
+
+      - name: Deploy to k3s on EC2
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ env.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            set -e
+            export KUBECONFIG=$HOME/.kube/config
+            cd ${{ env.EC2_APP_DIR }}
+            make ci-deploy DOCKER_USER=${{ env.DOCKER_USER }} IMAGE_TAG=${{ github.sha }}
+            kubectl get pods
