@@ -57,6 +57,8 @@ deploy: create-secret ## Apply all manifests (PVC → data stores → app → in
 	$(KUBECTL) apply -f $(K8S_DIR)/postgres-deployment.yaml
 	$(KUBECTL) apply -f $(K8S_DIR)/redis-cluster-ip-service.yaml
 	$(KUBECTL) apply -f $(K8S_DIR)/redis-deployment.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/kafka-cluster-ip-service.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/kafka-deployment.yaml
 	$(KUBECTL) apply -f $(K8S_DIR)/server-cluster-ip-service.yaml
 	$(KUBECTL) apply -f $(K8S_DIR)/server-deployment.yaml
 	$(KUBECTL) apply -f $(K8S_DIR)/nestjs-cluster-ip-service.yaml
@@ -86,8 +88,12 @@ status: check-cluster ## Show pods, services, deployments, PVCs, and ingress
 	$(KUBECTL) get pods,services,deployments,pvc,ingress
 
 .PHONY: wait
-wait: check-cluster ## Wait until all pods in the default namespace are ready
-	$(KUBECTL) wait --for=condition=ready pod --all --timeout=300s
+wait: check-cluster ## Wait until app pods are ready (ignores failed/old ReplicaSets)
+	@echo "Waiting for app pods (web, server, nestjs, worker, postgres, redis)..."
+	$(KUBECTL) wait --for=condition=ready pod \
+		-l 'component in (web,server,nestjs,worker,postgres,redis)' \
+		--timeout=300s
+	@echo "All app pods ready."
 
 .PHONY: install-ingress
 install-ingress: check-cluster ## Install the nginx ingress controller (once per cluster)
@@ -106,6 +112,12 @@ install-ingress: check-cluster ## Install the nginx ingress controller (once per
 
 .PHONY: tunnel
 tunnel: check-cluster ## Forward ingress to http://localhost:8080 (keep this terminal open)
+	@if lsof -iTCP:8080 -sTCP:LISTEN >/dev/null 2>&1; then \
+		echo "Port 8080 is already in use — tunnel is probably already running."; \
+		echo "Open http://localhost:8080"; \
+		echo "To restart: make tunnel-stop && make tunnel"; \
+		exit 0; \
+	fi
 	@echo "App available at http://localhost:8080"
 	@echo "Keep this terminal open — if it stops, the site will go down."
 	@while true; do \
@@ -116,17 +128,23 @@ tunnel: check-cluster ## Forward ingress to http://localhost:8080 (keep this ter
 
 .PHONY: tunnel-bg
 tunnel-bg: check-cluster ## Start ingress port-forward in the background (auto-restarts)
-	@if ! pgrep -f "port-forward.*ingress-nginx-controller.*8080:80" >/dev/null 2>&1; then \
+	@if lsof -iTCP:8080 -sTCP:LISTEN >/dev/null 2>&1; then \
+		echo "Ingress tunnel already running at http://localhost:8080"; \
+	elif pgrep -f "port-forward.*ingress-nginx-controller.*8080:80" >/dev/null 2>&1; then \
+		echo "Ingress tunnel process already running at http://localhost:8080"; \
+	else \
 		nohup bash -c 'while true; do kubectl port-forward -n ingress-nginx service/ingress-nginx-controller 8080:80 >>/tmp/k8s-tunnel-8080.log 2>&1; sleep 2; done' >/dev/null 2>&1 & \
 		sleep 2; \
+		echo "Ingress tunnel started at http://localhost:8080"; \
 	fi
-	@echo "Ingress tunnel running at http://localhost:8080"
-	@echo "Logs: /tmp/k8s-tunnel-8080.log  |  Stop: make tunnel-stop"
+	@echo "Stop with: make tunnel-stop"
 
 .PHONY: tunnel-stop
 tunnel-stop: ## Stop background ingress tunnel
 	@pkill -f "port-forward.*ingress-nginx-controller.*8080:80" 2>/dev/null || true
+	@pkill -f "while true; do kubectl port-forward -n ingress-nginx" 2>/dev/null || true
 	@pkill -f "kubectl port-forward -n ingress-nginx" 2>/dev/null || true
+	@sleep 1
 	@echo "Tunnel stopped."
 
 .PHONY: open
@@ -134,7 +152,7 @@ open: tunnel-bg ## Open the app in the browser
 	@sleep 1
 	@open http://localhost:8080
 	@echo "Opened http://localhost:8080"
-	@echo "If the page does not load, run: make tunnel"
+	@echo "If the page does not load: make tunnel-stop && make tunnel"
 
 .PHONY: port-forward
 port-forward: ## Port-forward client (3000) and server (5000) without ingress
@@ -212,14 +230,14 @@ minikube-build: ## Build images inside minikube's Docker daemon
 	eval $$(minikube docker-env) && $(MAKE) build IMAGE_TAG=local
 
 .PHONY: set-local-images
-set-local-images: check-cluster create-secret ## Apply all manifests, then point deployments at local images
+set-local-images: check-cluster create-secret ## Apply manifests and point deployments at minikube :local images
 	@echo "Applying all Kubernetes manifests..."
 	$(KUBECTL) apply -f $(K8S_DIR)/
-	@echo "Setting local images..."
-	$(KUBECTL) set image deployment/client-deployment client=$(CLIENT_IMAGE)
-	$(KUBECTL) set image deployment/server-deployment server=$(SERVER_IMAGE)
-	$(KUBECTL) set image deployment/worker-deployment worker=$(WORKER_IMAGE)
-	$(KUBECTL) set image deployment/nestjs-deployment nestjs=$(NESTJS_IMAGE)
+	@echo "Setting local images (tag=local)..."
+	$(KUBECTL) set image deployment/client-deployment client=$(DOCKER_USER)/multi-client:local
+	$(KUBECTL) set image deployment/server-deployment server=$(DOCKER_USER)/multi-server:local
+	$(KUBECTL) set image deployment/worker-deployment worker=$(DOCKER_USER)/multi-worker:local
+	$(KUBECTL) set image deployment/nestjs-deployment nestjs=$(DOCKER_USER)/multi-nest-api:local
 	$(KUBECTL) patch deployment client-deployment -p '{"spec":{"template":{"spec":{"containers":[{"name":"client","imagePullPolicy":"Never"}]}}}}'
 	$(KUBECTL) patch deployment server-deployment -p '{"spec":{"template":{"spec":{"containers":[{"name":"server","imagePullPolicy":"Never"}]}}}}'
 	$(KUBECTL) patch deployment worker-deployment -p '{"spec":{"template":{"spec":{"containers":[{"name":"worker","imagePullPolicy":"Never"}]}}}}'
@@ -261,6 +279,8 @@ ci-deploy: check-cluster ## Apply manifests and roll out app images (GitHub Acti
 	$(KUBECTL) apply -f $(K8S_DIR)/postgres-deployment.yaml
 	$(KUBECTL) apply -f $(K8S_DIR)/redis-cluster-ip-service.yaml
 	$(KUBECTL) apply -f $(K8S_DIR)/redis-deployment.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/kafka-cluster-ip-service.yaml
+	$(KUBECTL) apply -f $(K8S_DIR)/kafka-deployment.yaml
 	$(KUBECTL) apply -f $(K8S_DIR)/server-cluster-ip-service.yaml
 	$(KUBECTL) apply -f $(K8S_DIR)/server-deployment.yaml
 	$(KUBECTL) apply -f $(K8S_DIR)/nestjs-cluster-ip-service.yaml
@@ -293,3 +313,64 @@ setup: start-minikube install-ingress deploy wait tunnel-bg ## First-time setup:
 	@echo ""
 	@echo "Ready at http://localhost:8080"
 	@$(MAKE) open
+
+# ---------------------------------------------------------------------------
+# Logging: Fluent Bit + Loki + Grafana (Helm)
+# ---------------------------------------------------------------------------
+LOGGING_NS       := logging
+LOGGING_DIR      := $(K8S_DIR)/logging
+LOKI_CHART       := grafana/loki
+FLUENTBIT_CHART  := grafana/fluent-bit
+GRAFANA_CHART    := grafana/grafana
+
+.PHONY: logging-install
+logging-install: check-cluster ## Install Fluent Bit + Loki + Grafana into namespace logging
+	@command -v helm >/dev/null 2>&1 || (echo "ERROR: helm is required. Install: brew install helm"; exit 1)
+	helm repo add grafana https://grafana.github.io/helm-charts >/dev/null 2>&1 || true
+	helm repo update grafana
+	kubectl create namespace $(LOGGING_NS) --dry-run=client -o yaml | kubectl apply -f -
+	helm upgrade --install loki $(LOKI_CHART) \
+		--namespace $(LOGGING_NS) \
+		--values $(LOGGING_DIR)/loki-values.yaml \
+		--wait --timeout 10m
+	helm upgrade --install fluent-bit $(FLUENTBIT_CHART) \
+		--namespace $(LOGGING_NS) \
+		--values $(LOGGING_DIR)/fluent-bit-values.yaml \
+		--wait --timeout 5m
+	helm upgrade --install grafana $(GRAFANA_CHART) \
+		--namespace $(LOGGING_NS) \
+		--values $(LOGGING_DIR)/grafana-values.yaml \
+		--wait --timeout 5m
+	kubectl apply -f $(LOGGING_DIR)/grafana-ingress.yaml
+	@echo ""
+	@echo "Logging stack installed in namespace '$(LOGGING_NS)'."
+	@echo "Open: http://localhost:8080/grafana  (needs make tunnel)"
+
+.PHONY: logging-wait
+logging-wait: check-cluster ## Wait for Loki / Fluent Bit / Grafana pods
+	kubectl wait -n $(LOGGING_NS) --for=condition=ready pod -l app.kubernetes.io/name=loki --timeout=300s || true
+	kubectl wait -n $(LOGGING_NS) --for=condition=ready pod -l app.kubernetes.io/name=fluent-bit --timeout=180s || true
+	kubectl wait -n $(LOGGING_NS) --for=condition=ready pod -l app.kubernetes.io/name=grafana --timeout=180s
+	kubectl get pods -n $(LOGGING_NS)
+
+.PHONY: logging-open
+logging-open: check-cluster tunnel-bg ## Open Grafana via app tunnel (no separate port-forward)
+	@kubectl apply -f $(LOGGING_DIR)/grafana-ingress.yaml >/dev/null
+	@sleep 1
+	@open http://localhost:8080/grafana 2>/dev/null || true
+	@echo "Grafana: http://localhost:8080/grafana"
+	@echo "Anonymous Admin is enabled (no login needed for local)."
+	@echo "Or login: admin / admin"
+	@echo "Explore → Loki → {namespace=\"default\"}"
+
+.PHONY: logging-status
+logging-status: check-cluster ## Show logging stack pods and services
+	kubectl get pods,svc -n $(LOGGING_NS)
+
+.PHONY: logging-uninstall
+logging-uninstall: check-cluster ## Remove Fluent Bit + Loki + Grafana
+	helm uninstall grafana -n $(LOGGING_NS) --ignore-not-found || true
+	helm uninstall fluent-bit -n $(LOGGING_NS) --ignore-not-found || true
+	helm uninstall loki -n $(LOGGING_NS) --ignore-not-found || true
+	kubectl delete namespace $(LOGGING_NS) --ignore-not-found
+	@echo "Logging stack removed."

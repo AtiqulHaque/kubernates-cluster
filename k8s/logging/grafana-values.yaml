@@ -1,0 +1,76 @@
+# Grafana with Loki datasource — local/minikube friendly
+adminUser: admin
+adminPassword: admin
+
+service:
+  type: ClusterIP
+  port: 80
+
+persistence:
+  enabled: false
+
+# Served under http://localhost:8080/grafana via app ingress tunnel
+grafana.ini:
+  server:
+    domain: localhost
+    root_url: http://localhost:8080/grafana/
+    serve_from_sub_path: true
+  security:
+    cookie_secure: false
+    cookie_samesite: lax
+    allow_embedding: true
+    disable_gravatar: true
+  users:
+    allow_sign_up: false
+    auto_assign_org: true
+    auto_assign_org_role: Admin
+  # Skip login friction on local minikube (still has admin/admin)
+  auth.anonymous:
+    enabled: true
+    org_name: Main Org.
+    org_role: Admin
+  auth:
+    disable_login_form: false
+  log:
+    mode: console
+    level: info
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Loki
+        type: loki
+        access: proxy
+        url: http://loki-gateway.logging.svc.cluster.local
+        isDefault: true
+        editable: true
+        jsonData:
+          maxLines: 1000
+
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+      - name: default
+        orgId: 1
+        folder: ""
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards/default
+
+dashboards:
+  default:
+    loki-logs:
+      gnetId: 15141
+      revision: 1
+      datasource: Loki

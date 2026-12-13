@@ -20,3 +20,9 @@ spec:
               value: redis-cluster-ip-service
             - name: REDIS_PORT
               value: '6379'
+            - name: KAFKA_BROKERS
+              value: kafka-cluster-ip-service:9092
+            - name: KAFKA_TOPIC
+              value: fibonacci-jobs
+            - name: KAFKA_GROUP_ID
+              value: fibonacci-workers

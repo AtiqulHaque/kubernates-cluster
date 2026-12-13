@@ -35,3 +35,7 @@ spec:
                 secretKeyRef:
                   name: pgpassword
                   key: PGPASSWORD
+            - name: KAFKA_BROKERS
+              value: kafka-cluster-ip-service:9092
+            - name: KAFKA_TOPIC
+              value: fibonacci-jobs

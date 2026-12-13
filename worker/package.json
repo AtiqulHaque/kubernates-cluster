@@ -1,7 +1,8 @@
 {
   "dependencies": {
     "nodemon": "1.18.3",
-    "redis": "2.8.0"
+    "redis": "2.8.0",
+    "kafkajs": "2.2.4"
   },
   "scripts": {
     "start": "node index.js",
