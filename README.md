@@ -11,7 +11,7 @@ A Fibonacci calculator split into several services. You can run it locally with 
 | `worker/` | Calculates the Fibonacci numbers |
 | `nestjs-server/` | NestJS API: lists stored numbers and manages notes |
 | `nginx/` | Routes requests in Docker Compose |
-| `k8s/` | Kubernetes manifests |
+| `k8s/` | Helm chart (`chart/`) with values for dev, staging and prod, plus logging config |
 
 When you submit a number:
 
@@ -48,7 +48,7 @@ docker compose down -v      # stop and delete all data
 
 ## Run on Kubernetes (minikube)
 
-You need Docker, kubectl, minikube and Make.
+You need Docker, kubectl, minikube, Helm 3.17 or newer and Make.
 
 ```bash
 make setup
@@ -79,13 +79,33 @@ The database password defaults to `postgres_password`. To change it, set it befo
 make setup PGPASSWORD=mysecret
 ```
 
+### Autoscaling
+
+On Kubernetes, the Express API, the NestJS API and the worker add pods when CPU use rises and remove them again a few minutes after it falls. The limits are under `autoscaling` in [values.yaml](./k8s/chart/values.yaml), with production overrides in `values-prod.yaml`.
+
+```bash
+kubectl get hpa -w
+```
+
 ### Logs in Grafana (optional)
 
-You need Helm. See [k8s/logging/README.md](./k8s/logging/README.md).
+See [k8s/logging/README.md](./k8s/logging/README.md).
 
 ## Deploy to AWS
 
-**Automatic:** every push to `main` runs the tests, publishes the Docker images and deploys to a k3s cluster on EC2 ([workflow](./.github/workflows/ci.yml)).
+**Automatic:** every push to `main` runs the tests, publishes the Docker images, deploys them to staging and then deploys the same images to production ([workflow](./.github/workflows/ci.yml)). Each environment is its own k3s cluster on EC2.
+
+| Environment | Where | Deployed by |
+|---|---|---|
+| dev | your machine (Compose or minikube) | `make deploy-local` |
+| staging | second EC2 server | the workflow |
+| production | existing EC2 server | the workflow, after staging |
+
+Before the first run:
+
+1. Install Helm 3.17 or newer on the production server and on a new staging server, and create the staging secret there: `make create-secret PGPASSWORD=...`
+2. In GitHub, add the `STAGING_EC2_HOST` and `STAGING_EC2_SSH_KEY` secrets.
+3. To approve production releases by hand, add required reviewers to the `production` environment.
 
 **Manual, on one EC2 instance with Docker Compose:**
 

@@ -1,7 +1,10 @@
 # Multi-container Fibonacci app — Kubernetes helpers
-# Requires: kubectl and a running cluster (Docker Desktop, minikube, kind, etc.)
+# Requires: kubectl, Helm 3.17+ and a running cluster (Docker Desktop, minikube, kind, etc.)
 
 K8S_DIR       := k8s
+ENV           ?= dev
+CHART         := $(K8S_DIR)/chart
+RELEASE       := fibonacci
 PGPASSWORD    ?= postgres_password
 SECRET_NAME   := pgpassword
 NAMESPACE     ?=
@@ -18,6 +21,13 @@ WORKER_IMAGE  := $(DOCKER_USER)/multi-worker:$(IMAGE_TAG)
 NESTJS_IMAGE  := $(DOCKER_USER)/multi-nest-api:$(IMAGE_TAG)
 NGINX_IMAGE   := $(DOCKER_USER)/multi-nginx:$(IMAGE_TAG)
 
+HELM          := helm $(if $(NAMESPACE),-n $(NAMESPACE),)
+# --take-ownership adopts resources that were created earlier with kubectl apply
+HELM_UPGRADE  = $(HELM) upgrade --install $(RELEASE) $(CHART) \
+	-f $(CHART)/values-$(ENV).yaml --set dockerUser=$(DOCKER_USER) --take-ownership
+# change one image of the installed release, keeping its other values
+HELM_SET      = $(HELM) upgrade $(RELEASE) $(CHART) --reset-then-reuse-values
+
 INGRESS_URL   := https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.11.3/deploy/static/provider/cloud/deploy.yaml
 
 .PHONY: check-cluster
@@ -33,6 +43,10 @@ check-cluster:
 		echo ""; \
 		exit 1 \
 	)
+
+.PHONY: check-helm
+check-helm:
+	@command -v helm >/dev/null 2>&1 || (echo "ERROR: Helm 3.17+ is required: https://helm.sh/docs/intro/install/"; exit 1)
 
 .PHONY: start-minikube
 start-minikube: ## Start minikube (your current kubectl context)
@@ -51,29 +65,16 @@ create-secret: check-cluster ## Create or update the Postgres password secret
 		--dry-run=client -o yaml | $(KUBECTL) apply -f -
 
 .PHONY: deploy
-deploy: create-secret ## Apply all manifests (PVC → data stores → app → ingress)
-	$(KUBECTL) apply -f $(K8S_DIR)/database-persistent-volume-claim.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/postgres-cluster-ip-service.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/postgres-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/redis-cluster-ip-service.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/redis-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/kafka-cluster-ip-service.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/kafka-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/server-cluster-ip-service.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/server-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/nestjs-cluster-ip-service.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/nestjs-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/worker-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/client-cluster-ip-service.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/client-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/ingress.yaml
+deploy: check-helm create-secret ## Install or upgrade the chart for ENV (dev, staging, prod)
+	$(HELM_UPGRADE)
 	@echo ""
 	@echo "Deployed. Run 'make tunnel' then open http://localhost:8080"
 	@echo "Or run: make open"
 
 .PHONY: delete
-delete: ## Remove all Kubernetes resources
-	$(KUBECTL) delete -f $(K8S_DIR)/ --ignore-not-found
+delete: check-helm ## Uninstall the app, including the database volume
+	$(HELM) uninstall $(RELEASE) --ignore-not-found
+	$(KUBECTL) delete pvc database-persistent-volume-claim --ignore-not-found
 	@echo "Resources deleted. Secret '$(SECRET_NAME)' was not removed (run 'make delete-secret' to remove it)."
 
 .PHONY: delete-secret
@@ -108,6 +109,12 @@ install-ingress: check-cluster ## Install the nginx ingress controller (once per
 			--for=condition=ready pod \
 			--selector=app.kubernetes.io/component=controller \
 			--timeout=300s; \
+	fi
+
+.PHONY: install-metrics
+install-metrics: check-cluster ## Enable metrics-server on minikube (needed for autoscaling)
+	@if [ "$$($(KUBECTL) config current-context)" = "minikube" ]; then \
+		minikube addons enable metrics-server; \
 	fi
 
 .PHONY: tunnel
@@ -184,8 +191,7 @@ logs-nestjs: ## Tail NestJS API logs
 fix-postgres: check-cluster ## Reset postgres PVC and redeploy (fixes CrashLoopBackOff)
 	$(KUBECTL) delete deployment postgres-deployment --ignore-not-found
 	$(KUBECTL) delete pvc database-persistent-volume-claim --ignore-not-found
-	$(KUBECTL) apply -f $(K8S_DIR)/database-persistent-volume-claim.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/postgres-deployment.yaml
+	$(HELM) get manifest $(RELEASE) | $(KUBECTL) apply -f -
 	$(KUBECTL) rollout restart deployment/server-deployment
 	@echo "Postgres reset. Run 'make wait' then 'make open'."
 
@@ -230,26 +236,15 @@ minikube-build: ## Build images inside minikube's Docker daemon
 	eval $$(minikube docker-env) && $(MAKE) build IMAGE_TAG=local
 
 .PHONY: set-local-images
-set-local-images: check-cluster create-secret ## Apply manifests and point deployments at minikube :local images
-	@echo "Applying all Kubernetes manifests..."
-	$(KUBECTL) apply -f $(K8S_DIR)/
-	@echo "Setting local images (tag=local)..."
-	$(KUBECTL) set image deployment/client-deployment client=$(DOCKER_USER)/multi-client:local
-	$(KUBECTL) set image deployment/server-deployment server=$(DOCKER_USER)/multi-server:local
-	$(KUBECTL) set image deployment/worker-deployment worker=$(DOCKER_USER)/multi-worker:local
-	$(KUBECTL) set image deployment/nestjs-deployment nestjs=$(DOCKER_USER)/multi-nest-api:local
-	$(KUBECTL) patch deployment client-deployment -p '{"spec":{"template":{"spec":{"containers":[{"name":"client","imagePullPolicy":"Never"}]}}}}'
-	$(KUBECTL) patch deployment server-deployment -p '{"spec":{"template":{"spec":{"containers":[{"name":"server","imagePullPolicy":"Never"}]}}}}'
-	$(KUBECTL) patch deployment worker-deployment -p '{"spec":{"template":{"spec":{"containers":[{"name":"worker","imagePullPolicy":"Never"}]}}}}'
-	$(KUBECTL) patch deployment nestjs-deployment -p '{"spec":{"template":{"spec":{"containers":[{"name":"nestjs","imagePullPolicy":"Never"}]}}}}'
+set-local-images: check-cluster check-helm create-secret ## Deploy the chart with minikube :local images
+	$(HELM_UPGRADE) $(foreach s,client server worker nestjs,--set images.$(s).tag=local --set images.$(s).pullPolicy=Never)
 
 .PHONY: rebuild-nestjs
 rebuild-nestjs: check-cluster ## Rebuild NestJS image and restart pods
 	$(eval NEST_TAG := local-$(shell date +%Y%m%d%H%M%S))
 	@echo "Building $(DOCKER_USER)/multi-nest-api:$(NEST_TAG) ..."
 	eval $$(minikube docker-env) && docker build --no-cache -t $(DOCKER_USER)/multi-nest-api:$(NEST_TAG) ./nestjs-server
-	$(KUBECTL) set image deployment/nestjs-deployment nestjs=$(DOCKER_USER)/multi-nest-api:$(NEST_TAG)
-	$(KUBECTL) patch deployment nestjs-deployment -p '{"spec":{"template":{"spec":{"containers":[{"name":"nestjs","imagePullPolicy":"Never"}]}}}}'
+	$(HELM_SET) --set images.nestjs.tag=$(NEST_TAG) --set images.nestjs.pullPolicy=Never
 	$(KUBECTL) rollout status deployment/nestjs-deployment --timeout=120s
 	@echo "NestJS updated: $(DOCKER_USER)/multi-nest-api:$(NEST_TAG)"
 
@@ -261,43 +256,21 @@ rebuild-client: check-cluster ## Rebuild client image and force pods to pick it 
 	$(eval CLIENT_TAG := local-$(shell date +%Y%m%d%H%M%S))
 	@echo "Building $(DOCKER_USER)/multi-client:$(CLIENT_TAG) ..."
 	eval $$(minikube docker-env) && docker build --no-cache -t $(DOCKER_USER)/multi-client:$(CLIENT_TAG) ./client
-	$(KUBECTL) set image deployment/client-deployment client=$(DOCKER_USER)/multi-client:$(CLIENT_TAG)
-	$(KUBECTL) patch deployment client-deployment -p '{"spec":{"template":{"spec":{"containers":[{"name":"client","imagePullPolicy":"Never"}]}}}}'
+	$(HELM_SET) --set images.client.tag=$(CLIENT_TAG) --set images.client.pullPolicy=Never
 	$(KUBECTL) rollout status deployment/client-deployment --timeout=120s
 	@echo ""
 	@echo "Client updated: $(DOCKER_USER)/multi-client:$(CLIENT_TAG)"
 	@echo "Hard-refresh browser (Cmd+Shift+R) or use Incognito, then: make open"
 
 .PHONY: deploy-local
-deploy-local: minikube-build set-local-images rollout wait ## Build in minikube, set local images, and restart
+deploy-local: install-metrics minikube-build set-local-images rollout wait ## Build in minikube, set local images, and restart
 	@echo "Local images deployed. Run 'make open' to access the app."
 
 .PHONY: ci-deploy
-ci-deploy: check-cluster ## Apply manifests and roll out app images (GitHub Actions / CI)
-	$(KUBECTL) apply -f $(K8S_DIR)/database-persistent-volume-claim.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/postgres-cluster-ip-service.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/postgres-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/redis-cluster-ip-service.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/redis-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/kafka-cluster-ip-service.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/kafka-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/server-cluster-ip-service.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/server-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/nestjs-cluster-ip-service.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/nestjs-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/worker-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/client-cluster-ip-service.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/client-deployment.yaml
-	$(KUBECTL) apply -f $(K8S_DIR)/ingress.yaml
-	$(KUBECTL) set image deployment/client-deployment client=$(CLIENT_IMAGE)
-	$(KUBECTL) set image deployment/server-deployment server=$(SERVER_IMAGE)
-	$(KUBECTL) set image deployment/worker-deployment worker=$(WORKER_IMAGE)
-	$(KUBECTL) set image deployment/nestjs-deployment nestjs=$(NESTJS_IMAGE)
-	$(KUBECTL) rollout status deployment/client-deployment --timeout=180s
-	$(KUBECTL) rollout status deployment/server-deployment --timeout=180s
-	$(KUBECTL) rollout status deployment/worker-deployment --timeout=180s
-	$(KUBECTL) rollout status deployment/nestjs-deployment --timeout=180s
-	@echo "Deployed $(CLIENT_IMAGE), $(SERVER_IMAGE), $(WORKER_IMAGE), $(NESTJS_IMAGE)"
+ci-deploy: check-cluster check-helm ## Deploy published images: ENV=staging|prod IMAGE_TAG=<sha>
+	@test "$(origin ENV)" != "file" || (echo "ERROR: set ENV=staging or ENV=prod"; exit 1)
+	$(HELM_UPGRADE) --set-string imageTag=$(IMAGE_TAG) --wait --timeout 5m
+	@echo "Deployed $(IMAGE_TAG) to $(ENV)"
 
 .PHONY: rollout
 rollout: ## Restart all app deployments to pick up new images
@@ -309,7 +282,7 @@ rollout: ## Restart all app deployments to pick up new images
 	$(KUBECTL) rollout restart deployment/redis-deployment
 
 .PHONY: setup
-setup: start-minikube install-ingress deploy wait tunnel-bg ## First-time setup: start minikube + ingress + deploy
+setup: start-minikube install-ingress install-metrics deploy wait tunnel-bg ## First-time setup: start minikube + ingress + deploy
 	@echo ""
 	@echo "Ready at http://localhost:8080"
 	@$(MAKE) open

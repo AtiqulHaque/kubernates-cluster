@@ -28,7 +28,7 @@ jobs:
   publish:
     name: Build and push Docker images
     needs: test
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -44,20 +44,53 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push amd64 images
-        run: make publish-amd64 DOCKER_USER=${{ env.DOCKER_USER }} IMAGE_TAG=latest
+        run: make publish-amd64 DOCKER_USER=${{ env.DOCKER_USER }} IMAGE_TAG=${{ github.sha }}
 
-      - name: Tag images with commit SHA
+      - name: Also tag images as latest
         run: |
           for repo in multi-client multi-server multi-worker multi-nest-api multi-nginx; do
             docker buildx imagetools create \
-              -t ${{ env.DOCKER_USER }}/${repo}:${{ github.sha }} \
-              ${{ env.DOCKER_USER }}/${repo}:latest
+              -t ${{ env.DOCKER_USER }}/${repo}:latest \
+              ${{ env.DOCKER_USER }}/${repo}:${{ github.sha }}
           done
 
-  deploy:
-    name: Deploy to AWS k3s cluster
+  deploy-staging:
+    name: Deploy to staging
     needs: publish
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Copy manifests to EC2
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.STAGING_EC2_HOST }}
+          username: ${{ env.EC2_USER }}
+          key: ${{ secrets.STAGING_EC2_SSH_KEY }}
+          source: "k8s/,Makefile"
+          target: ${{ env.EC2_APP_DIR }}
+          strip_components: 0
+
+      - name: Deploy to k3s on EC2
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.STAGING_EC2_HOST }}
+          username: ${{ env.EC2_USER }}
+          key: ${{ secrets.STAGING_EC2_SSH_KEY }}
+          script: |
+            set -e
+            export KUBECONFIG=$HOME/.kube/config
+            cd ${{ env.EC2_APP_DIR }}
+            make ci-deploy ENV=staging DOCKER_USER=${{ env.DOCKER_USER }} IMAGE_TAG=${{ github.sha }}
+            kubectl get pods
+
+  deploy-production:
+    name: Deploy to production
+    needs: [publish, deploy-staging]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     environment: production
     steps:
@@ -84,5 +117,5 @@ jobs:
             set -e
             export KUBECONFIG=$HOME/.kube/config
             cd ${{ env.EC2_APP_DIR }}
-            make ci-deploy DOCKER_USER=${{ env.DOCKER_USER }} IMAGE_TAG=${{ github.sha }}
+            make ci-deploy ENV=prod DOCKER_USER=${{ env.DOCKER_USER }} IMAGE_TAG=${{ github.sha }}
             kubectl get pods

@@ -3,7 +3,9 @@ kind: Deployment
 metadata:
   name: worker-deployment
 spec:
-  replicas: 1
+  {{- if not .Values.autoscaling.worker.enabled }}
+  replicas: {{ .Values.replicas.worker }}
+  {{- end }}
   selector:
     matchLabels:
       component: worker
@@ -14,7 +16,12 @@ spec:
     spec:
       containers:
         - name: worker
-          image: atiqulhaque/multi-worker:latest
+          image: "{{ .Values.dockerUser }}/multi-worker:{{ .Values.images.worker.tag | default .Values.imageTag }}"
+          {{- with .Values.images.worker.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources.worker | nindent 12 }}
           env:
             - name: REDIS_HOST
               value: redis-cluster-ip-service
