@@ -1,0 +1,32 @@
+dockerUser: atiqulhaque
+# Tag for all app images, unless a service sets its own below.
+imageTag: latest
+
+images:
+  client: {tag: "", pullPolicy: ""}
+  server: {tag: "", pullPolicy: ""}
+  worker: {tag: "", pullPolicy: ""}
+  nestjs: {tag: "", pullPolicy: ""}
+
+replicas:
+  client: 1
+  server: 1
+  worker: 1
+  nestjs: 1
+
+# CPU and memory each pod reserves. The autoscaler measures CPU use against these.
+resources:
+  client: {requests: {cpu: 10m, memory: 32Mi}}
+  server: {requests: {cpu: 150m, memory: 64Mi}}
+  worker: {requests: {cpu: 100m, memory: 64Mi}}
+  nestjs: {requests: {cpu: 50m, memory: 128Mi}}
+
+# An enabled autoscaler replaces the fixed replica count above.
+autoscaling:
+  server: {enabled: true, minReplicas: 1, maxReplicas: 3, targetCPU: 70}
+  worker: {enabled: true, minReplicas: 1, maxReplicas: 3, targetCPU: 70}
+  nestjs: {enabled: true, minReplicas: 1, maxReplicas: 3, targetCPU: 70}
+
+kafka:
+  # A partition is read by one worker at a time: keep this at least the worker maximum.
+  partitions: 3

@@ -1,0 +1,6 @@
+replicas:
+  client: 3
+  server: 3
+
+autoscaling:
+  server: {minReplicas: 2, maxReplicas: 5}

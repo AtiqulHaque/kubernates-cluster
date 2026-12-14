@@ -3,7 +3,9 @@ kind: Deployment
 metadata:
   name: server-deployment
 spec:
-  replicas: 3
+  {{- if not .Values.autoscaling.server.enabled }}
+  replicas: {{ .Values.replicas.server }}
+  {{- end }}
   selector:
     matchLabels:
       component: server
@@ -14,7 +16,12 @@ spec:
     spec:
       containers:
         - name: server
-          image: atiqulhaque/multi-server:latest
+          image: "{{ .Values.dockerUser }}/multi-server:{{ .Values.images.server.tag | default .Values.imageTag }}"
+          {{- with .Values.images.server.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources.server | nindent 12 }}
           ports:
             - containerPort: 5000
           env:
@@ -35,3 +42,7 @@ spec:
                 secretKeyRef:
                   name: pgpassword
                   key: PGPASSWORD
+            - name: KAFKA_BROKERS
+              value: kafka-cluster-ip-service:9092
+            - name: KAFKA_TOPIC
+              value: fibonacci-jobs

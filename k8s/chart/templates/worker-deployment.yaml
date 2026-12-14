@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-deployment
+spec:
+  {{- if not .Values.autoscaling.worker.enabled }}
+  replicas: {{ .Values.replicas.worker }}
+  {{- end }}
+  selector:
+    matchLabels:
+      component: worker
+  template:
+    metadata:
+      labels:
+        component: worker
+    spec:
+      containers:
+        - name: worker
+          image: "{{ .Values.dockerUser }}/multi-worker:{{ .Values.images.worker.tag | default .Values.imageTag }}"
+          {{- with .Values.images.worker.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources.worker | nindent 12 }}
+          env:
+            - name: REDIS_HOST
+              value: redis-cluster-ip-service
+            - name: REDIS_PORT
+              value: '6379'
+            - name: KAFKA_BROKERS
+              value: kafka-cluster-ip-service:9092
+            - name: KAFKA_TOPIC
+              value: fibonacci-jobs
+            - name: KAFKA_GROUP_ID
+              value: fibonacci-workers

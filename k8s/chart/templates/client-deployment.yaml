@@ -1,0 +1,24 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: client-deployment
+spec:
+  replicas: {{ .Values.replicas.client }}
+  selector:
+    matchLabels:
+      component: web
+  template:
+    metadata:
+      labels:
+        component: web
+    spec:
+      containers:
+        - name: client
+          image: "{{ .Values.dockerUser }}/multi-client:{{ .Values.images.client.tag | default .Values.imageTag }}"
+          {{- with .Values.images.client.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources.client | nindent 12 }}
+          ports:
+            - containerPort: 3000

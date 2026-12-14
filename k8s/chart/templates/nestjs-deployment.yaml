@@ -3,7 +3,9 @@ kind: Deployment
 metadata:
   name: nestjs-deployment
 spec:
-  replicas: 1
+  {{- if not .Values.autoscaling.nestjs.enabled }}
+  replicas: {{ .Values.replicas.nestjs }}
+  {{- end }}
   selector:
     matchLabels:
       component: nestjs
@@ -14,7 +16,12 @@ spec:
     spec:
       containers:
         - name: nestjs
-          image: atiqulhaque/multi-nest-api:latest
+          image: "{{ .Values.dockerUser }}/multi-nest-api:{{ .Values.images.nestjs.tag | default .Values.imageTag }}"
+          {{- with .Values.images.nestjs.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources.nestjs | nindent 12 }}
           ports:
             - containerPort: 3001
           env:
